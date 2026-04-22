@@ -684,6 +684,109 @@ def feather_mask(mask: np.ndarray, feather_blur: int) -> np.ndarray:
     return cv2.GaussianBlur(mask, (kernel_size, kernel_size), 0)
 
 
+def apply_final_trim(
+    image: np.ndarray,
+    config: Dict,
+) -> np.ndarray:
+    trim_config = config.get("final_trim", {})
+    if not trim_config.get("enabled", False):
+        return image
+
+    height, width = image.shape[:2]
+    if height <= 2 or width <= 2:
+        return image
+
+    left_ratio = float(trim_config.get("left_ratio", 0.0))
+    right_ratio = float(trim_config.get("right_ratio", 0.0))
+    top_ratio = float(trim_config.get("top_ratio", 0.0))
+    bottom_ratio = float(trim_config.get("bottom_ratio", 0.0))
+
+    left_trim = int(round(width * left_ratio))
+    right_trim = int(round(width * right_ratio))
+    top_trim = int(round(height * top_ratio))
+    bottom_trim = int(round(height * bottom_ratio))
+
+    min_width = max(1, int(round(width * float(trim_config.get("min_width_ratio", 0.88)))))
+    min_height = max(1, int(round(height * float(trim_config.get("min_height_ratio", 0.92)))))
+
+    left = left_trim
+    top = top_trim
+    right = width - right_trim
+    bottom = height - bottom_trim
+
+    if right - left < min_width:
+        deficit = min_width - (right - left)
+        left = max(0, left - deficit // 2)
+        right = min(width, right + deficit - deficit // 2)
+
+    if bottom - top < min_height:
+        deficit = min_height - (bottom - top)
+        top = max(0, top - deficit // 2)
+        bottom = min(height, bottom + deficit - deficit // 2)
+
+    if right <= left or bottom <= top:
+        return image
+
+    return image[top:bottom, left:right]
+
+
+def trim_sparse_border_artifacts(
+    image: np.ndarray,
+    alpha: np.ndarray,
+    config: Dict,
+) -> Tuple[np.ndarray, np.ndarray]:
+    cleanup_config = config.get("border_cleanup", {})
+    if not cleanup_config.get("enabled", True):
+        return image, alpha
+
+    height, width = alpha.shape[:2]
+    if height <= 2 or width <= 2:
+        return image, alpha
+
+    alpha_binary = alpha > int(cleanup_config.get("alpha_threshold", 28))
+    min_col_occupancy = float(cleanup_config.get("min_column_occupancy", 0.12))
+    min_row_occupancy = float(cleanup_config.get("min_row_occupancy", 0.7))
+    max_left_trim = int(round(width * float(cleanup_config.get("max_left_trim_ratio", 0.03))))
+    max_right_trim = int(round(width * float(cleanup_config.get("max_right_trim_ratio", 0.03))))
+    max_top_trim = int(round(height * float(cleanup_config.get("max_top_trim_ratio", 0.02))))
+    max_bottom_trim = int(round(height * float(cleanup_config.get("max_bottom_trim_ratio", 0.02))))
+
+    left = 0
+    while left < min(width - 1, max_left_trim):
+        if alpha_binary[:, left].mean() >= min_col_occupancy:
+            break
+        left += 1
+
+    right = width
+    trimmed_right = 0
+    while trimmed_right < min(width - 1, max_right_trim):
+        if alpha_binary[:, right - 1].mean() >= min_col_occupancy:
+            break
+        right -= 1
+        trimmed_right += 1
+
+    top = 0
+    while top < min(height - 1, max_top_trim):
+        if alpha_binary[top, :].mean() >= min_row_occupancy:
+            break
+        top += 1
+
+    bottom = height
+    trimmed_bottom = 0
+    while trimmed_bottom < min(height - 1, max_bottom_trim):
+        if alpha_binary[bottom - 1, :].mean() >= min_row_occupancy:
+            break
+        bottom -= 1
+        trimmed_bottom += 1
+
+    min_width = max(1, int(round(width * float(cleanup_config.get("min_width_ratio", 0.88)))))
+    min_height = max(1, int(round(height * float(cleanup_config.get("min_height_ratio", 0.92)))))
+    if right - left < min_width or bottom - top < min_height:
+        return image, alpha
+
+    return image[top:bottom, left:right], alpha[top:bottom, left:right]
+
+
 def build_mask_output(
     image: np.ndarray,
     crop_box: Tuple[int, int, int, int],
@@ -691,7 +794,8 @@ def build_mask_output(
 ) -> Tuple[np.ndarray, Optional[Tuple[int, int, int, int]], str]:
     output_mode = config.get("output_mode", "crop")
     if output_mode == "crop":
-        return crop_image(image, crop_box), None, "rectangular_crop"
+        trimmed = apply_final_trim(crop_image(image, crop_box), config)
+        return trimmed, None, "rectangular_crop"
 
     left, top, right, bottom = crop_box
     sub_image = image[top:bottom, left:right]
@@ -714,6 +818,7 @@ def build_mask_output(
 
     feather_blur = int(config.get("mask_refine", {}).get("feather_blur", 3))
     alpha = feather_mask(tight_mask, feather_blur)
+    tight_image, alpha = trim_sparse_border_artifacts(tight_image, alpha, config)
 
     if output_mode == "mask_transparent":
         bgra = cv2.cvtColor(tight_image, cv2.COLOR_BGR2BGRA)
@@ -725,6 +830,8 @@ def build_mask_output(
         blended = tight_image.astype(np.float32) * alpha_float + white_bg.astype(np.float32) * (1.0 - alpha_float)
         bgra = blended.astype(np.uint8)
         render_mode = "white_bg_cutout"
+
+    bgra = apply_final_trim(bgra, config)
 
     absolute_mask_box = (
         left + tight_left,
