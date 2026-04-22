@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.tmp/
+output/
+output_iter/
+output_iter_v2/
+output_iter_v3/
+output_numbered_test/
+*.pyc
+*.pyo
+*.pyd
