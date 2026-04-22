@@ -3,6 +3,7 @@
   "output_dir": "output",
   "margin_ratio": 0.02,
   "debug": false,
+  "output_mode": "mask_transparent",
   "output_naming": {
     "mode": "numbered",
     "prefix": "crop_",
@@ -42,6 +43,17 @@
     "padding_pixels": 1,
     "min_width_ratio": 0.5,
     "min_height_ratio": 0.5
+  },
+  "mask_refine": {
+    "enabled": true,
+    "min_component_area_ratio": 0.18,
+    "min_fill_ratio": 0.45,
+    "max_full_width_ratio": 0.98,
+    "max_full_height_ratio": 0.99,
+    "dilate_pixels": 2,
+    "feather_blur": 3,
+    "min_width_ratio": 0.45,
+    "min_height_ratio": 0.45
   },
   "dark_threshold": 115
 }

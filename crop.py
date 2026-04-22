@@ -30,6 +30,14 @@ class Candidate:
     source: str
 
 
+@dataclass
+class ForegroundMaskResult:
+    mask: np.ndarray
+    tight_box: Tuple[int, int, int, int]
+    score: float
+    source: str
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Batch auto-crop dark rectangular sample boards.")
     parser.add_argument("--config", default="config.json", help="Path to JSON config file.")
@@ -45,6 +53,12 @@ def parse_args() -> argparse.Namespace:
         type=float,
         dest="margin_ratio",
         help="Override extra crop margin ratio, for example 0.03.",
+    )
+    parser.add_argument(
+        "--output-mode",
+        choices=["crop", "mask_white", "mask_transparent"],
+        dest="output_mode",
+        help="Override output mode: rectangular crop, white background cutout, or transparent PNG cutout.",
     )
     return parser.parse_args()
 
@@ -63,6 +77,7 @@ def build_default_args() -> argparse.Namespace:
         output_dir=None,
         debug=False,
         margin_ratio=None,
+        output_mode=None,
     )
 
 
@@ -74,6 +89,8 @@ def merge_config(config: Dict, args: argparse.Namespace) -> Dict:
         merged["output_dir"] = args.output_dir
     if args.margin_ratio is not None:
         merged["margin_ratio"] = args.margin_ratio
+    if args.output_mode:
+        merged["output_mode"] = args.output_mode
     if args.debug:
         merged["debug"] = True
 
@@ -95,6 +112,20 @@ def merge_config(config: Dict, args: argparse.Namespace) -> Dict:
     output_naming.setdefault("start_index", 1)
     output_naming.setdefault("padding", 4)
     merged["output_naming"] = output_naming
+
+    merged.setdefault("output_mode", "mask_transparent")
+
+    mask_refine = dict(merged.get("mask_refine", {}))
+    mask_refine.setdefault("enabled", True)
+    mask_refine.setdefault("min_component_area_ratio", 0.18)
+    mask_refine.setdefault("min_fill_ratio", 0.45)
+    mask_refine.setdefault("max_full_width_ratio", 0.98)
+    mask_refine.setdefault("max_full_height_ratio", 0.99)
+    mask_refine.setdefault("dilate_pixels", 2)
+    mask_refine.setdefault("feather_blur", 3)
+    mask_refine.setdefault("min_width_ratio", 0.45)
+    mask_refine.setdefault("min_height_ratio", 0.45)
+    merged["mask_refine"] = mask_refine
     return merged
 
 
@@ -347,15 +378,16 @@ def crop_image(image: np.ndarray, box: Tuple[int, int, int, int]) -> np.ndarray:
 
 
 def build_output_path(output_dir: Path, image_path: Path, index: int, config: Dict) -> Path:
+    suffix = ".png" if config.get("output_mode") == "mask_transparent" else image_path.suffix.lower()
     naming_config = config.get("output_naming", {})
     if naming_config.get("mode", "numbered") == "original":
-        return output_dir / f"{image_path.stem}_crop{image_path.suffix.lower()}"
+        return output_dir / f"{image_path.stem}_crop{suffix}"
 
     prefix = naming_config.get("prefix", "crop_")
     start_index = int(naming_config.get("start_index", 1))
     padding = int(naming_config.get("padding", 4))
     serial = str(start_index + index).zfill(padding)
-    return output_dir / f"{prefix}{serial}{image_path.suffix.lower()}"
+    return output_dir / f"{prefix}{serial}{suffix}"
 
 
 def build_debug_path(debug_dir: Path, image_path: Path, index: int, config: Dict) -> Path:
@@ -395,6 +427,7 @@ def render_debug_preview(
     method: str,
     score: Optional[float],
     candidates: List[Candidate],
+    mask_box: Optional[Tuple[int, int, int, int]] = None,
 ) -> np.ndarray:
     preview = image.copy()
     preview_height, preview_width = preview.shape[:2]
@@ -405,6 +438,9 @@ def render_debug_preview(
 
     left, top, right, bottom = selected_box
     cv2.rectangle(preview, (left, top), (right, bottom), (0, 255, 0), 3)
+    if mask_box is not None:
+        mask_left, mask_top, mask_right, mask_bottom = mask_box
+        cv2.rectangle(preview, (mask_left, mask_top), (mask_right, mask_bottom), (255, 0, 255), 2)
 
     label = f"{method}"
     if score is not None:
@@ -537,6 +573,168 @@ def refine_crop_box(
     )
 
 
+def select_foreground_mask(sub_image: np.ndarray, config: Dict) -> Optional[ForegroundMaskResult]:
+    refine_config = config.get("mask_refine", {})
+    if not refine_config.get("enabled", True):
+        return None
+
+    gray = cv2.cvtColor(sub_image, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape[:2]
+    image_area = float(height * width)
+    center_x = width / 2.0
+    center_y = height / 2.0
+
+    min_area_ratio = float(refine_config.get("min_component_area_ratio", 0.18))
+    min_fill_ratio = float(refine_config.get("min_fill_ratio", 0.45))
+    max_full_width_ratio = float(refine_config.get("max_full_width_ratio", 0.98))
+    max_full_height_ratio = float(refine_config.get("max_full_height_ratio", 0.99))
+
+    best_mask: Optional[np.ndarray] = None
+    best_score = -1.0
+    best_source = ""
+
+    for source, raw_mask in build_candidate_masks(gray, config):
+        mask = clean_mask(raw_mask, sub_image.shape[:2], config)
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        for label in range(1, num_labels):
+            x, y, w, h, area = stats[label]
+            if w <= 0 or h <= 0 or area < image_area * min_area_ratio:
+                continue
+
+            fill_ratio = area / max(w * h, 1)
+            if fill_ratio < min_fill_ratio:
+                continue
+
+            component_center_x, component_center_y = centroids[label]
+            dist_x = (component_center_x - center_x) / max(center_x, 1.0)
+            dist_y = (component_center_y - center_y) / max(center_y, 1.0)
+            center_score = max(0.0, 1.0 - math.sqrt(dist_x**2 + dist_y**2) / math.sqrt(2.0))
+            area_score = min(1.0, area / max(image_area * 0.78, 1.0))
+
+            touch_count = sum([x <= 1, y <= 1, x + w >= width - 1, y + h >= height - 1])
+            penalty = 0.0
+            if touch_count >= 3:
+                penalty += 0.15
+            if w > width * max_full_width_ratio or h > height * max_full_height_ratio:
+                penalty += 0.12
+            if source == "adaptive":
+                penalty += 0.05
+
+            score = area_score * 0.50 + center_score * 0.30 + fill_ratio * 0.20 - penalty
+            if score > best_score:
+                best_score = score
+                best_source = source
+                best_mask = (labels == label).astype(np.uint8) * 255
+
+    if best_mask is None:
+        return None
+
+    close_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (
+            kernel_size_from_ratio(sub_image.shape[:2], 0.015, "x"),
+            kernel_size_from_ratio(sub_image.shape[:2], 0.015, "y"),
+        ),
+    )
+    open_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE,
+        (
+            kernel_size_from_ratio(sub_image.shape[:2], 0.006, "x"),
+            kernel_size_from_ratio(sub_image.shape[:2], 0.006, "y"),
+        ),
+    )
+
+    refined_mask = cv2.morphologyEx(best_mask, cv2.MORPH_CLOSE, close_kernel)
+    refined_mask = cv2.morphologyEx(refined_mask, cv2.MORPH_OPEN, open_kernel)
+
+    dilate_pixels = int(refine_config.get("dilate_pixels", 2))
+    if dilate_pixels > 0:
+        dilate_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_pixels * 2 + 1, dilate_pixels * 2 + 1))
+        refined_mask = cv2.dilate(refined_mask, dilate_kernel, iterations=1)
+
+    ys, xs = np.where(refined_mask > 0)
+    if xs.size == 0 or ys.size == 0:
+        return None
+
+    left = int(xs.min())
+    top = int(ys.min())
+    right = int(xs.max()) + 1
+    bottom = int(ys.max()) + 1
+
+    refined_width = right - left
+    refined_height = bottom - top
+    min_width_ratio = float(refine_config.get("min_width_ratio", 0.45))
+    min_height_ratio = float(refine_config.get("min_height_ratio", 0.45))
+    if refined_width < width * min_width_ratio or refined_height < height * min_height_ratio:
+        return None
+
+    return ForegroundMaskResult(
+        mask=refined_mask,
+        tight_box=(left, top, right, bottom),
+        score=best_score,
+        source=best_source,
+    )
+
+
+def feather_mask(mask: np.ndarray, feather_blur: int) -> np.ndarray:
+    if feather_blur <= 0:
+        return mask
+
+    kernel_size = feather_blur if feather_blur % 2 == 1 else feather_blur + 1
+    return cv2.GaussianBlur(mask, (kernel_size, kernel_size), 0)
+
+
+def build_mask_output(
+    image: np.ndarray,
+    crop_box: Tuple[int, int, int, int],
+    config: Dict,
+) -> Tuple[np.ndarray, Optional[Tuple[int, int, int, int]], str]:
+    output_mode = config.get("output_mode", "crop")
+    if output_mode == "crop":
+        return crop_image(image, crop_box), None, "rectangular_crop"
+
+    left, top, right, bottom = crop_box
+    sub_image = image[top:bottom, left:right]
+    if sub_image.size == 0:
+        raise ValueError("Computed crop box is empty")
+
+    mask_result = select_foreground_mask(sub_image, config)
+    if mask_result is None:
+        if output_mode == "mask_transparent":
+            fallback = cv2.cvtColor(sub_image, cv2.COLOR_BGR2BGRA)
+            fallback[:, :, 3] = 255
+        else:
+            fallback = sub_image
+        return fallback, None, "mask_unavailable_fallback"
+
+    mask = mask_result.mask
+    tight_left, tight_top, tight_right, tight_bottom = mask_result.tight_box
+    tight_mask = mask[tight_top:tight_bottom, tight_left:tight_right]
+    tight_image = sub_image[tight_top:tight_bottom, tight_left:tight_right]
+
+    feather_blur = int(config.get("mask_refine", {}).get("feather_blur", 3))
+    alpha = feather_mask(tight_mask, feather_blur)
+
+    if output_mode == "mask_transparent":
+        bgra = cv2.cvtColor(tight_image, cv2.COLOR_BGR2BGRA)
+        bgra[:, :, 3] = alpha
+        render_mode = "transparent_cutout"
+    else:
+        alpha_float = (alpha.astype(np.float32) / 255.0)[..., None]
+        white_bg = np.full_like(tight_image, 255)
+        blended = tight_image.astype(np.float32) * alpha_float + white_bg.astype(np.float32) * (1.0 - alpha_float)
+        bgra = blended.astype(np.uint8)
+        render_mode = "white_bg_cutout"
+
+    absolute_mask_box = (
+        left + tight_left,
+        top + tight_top,
+        left + tight_right,
+        top + tight_bottom,
+    )
+    return bgra, absolute_mask_box, render_mode
+
+
 def process_single_image(image_path: Path, config: Dict, output_dir: Path, debug_dir: Path, index: int) -> Dict:
     image = cv2.imread(str(image_path))
     if image is None:
@@ -556,18 +754,19 @@ def process_single_image(image_path: Path, config: Dict, output_dir: Path, debug
         method = "fallback_center_crop"
         score = best_candidate.total_score if best_candidate else None
 
-    cropped = crop_image(image, selected_box)
-    if cropped.size == 0:
+    rendered_output, mask_box, render_mode = build_mask_output(image, selected_box, config)
+    if rendered_output.size == 0:
         raise ValueError("Computed crop box is empty")
 
-    output_path = write_image_with_fallback(build_output_path(output_dir, image_path, index, config), cropped)
+    output_path = write_image_with_fallback(build_output_path(output_dir, image_path, index, config), rendered_output)
 
     if config.get("debug", False):
-        debug_preview = render_debug_preview(image, selected_box, method, score, candidates)
+        debug_preview = render_debug_preview(image, selected_box, method, score, candidates, mask_box=mask_box)
         write_image_with_fallback(build_debug_path(debug_dir, image_path, index, config), debug_preview)
 
     return {
         "method": method,
+        "render_mode": render_mode,
         "score": score,
         "output_path": output_path,
         "candidates": len(candidates),
@@ -609,6 +808,7 @@ def run_batch(config: Dict, script_dir: Path, log_callback: LogCallback = None) 
     emit_log(f"[INFO] Input directory : {input_dir}", log_callback)
     emit_log(f"[INFO] Output directory: {output_dir}", log_callback)
     emit_log(f"[INFO] Margin ratio    : {config.get('margin_ratio')}", log_callback)
+    emit_log(f"[INFO] Output mode     : {config.get('output_mode')}", log_callback)
     emit_log(f"[INFO] Debug mode      : {config.get('debug')}", log_callback)
 
     if skipped_files:
@@ -638,7 +838,7 @@ def run_batch(config: Dict, script_dir: Path, log_callback: LogCallback = None) 
                 score_text = "n/a" if result["score"] is None else f"{result['score']:.3f}"
                 emit_log(
                     f"[DEBUG] {image_path.name}: method={result['method']}, "
-                    f"score={score_text}, candidates={result['candidates']}",
+                    f"render={result['render_mode']}, score={score_text}, candidates={result['candidates']}",
                     log_callback,
                 )
         except Exception as exc:

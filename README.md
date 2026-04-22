@@ -1,13 +1,14 @@
 # 批量自动裁剪实验样品图片
 
-一个基于 Python + OpenCV 的本地工具，支持两种使用方式：
+这是一个基于 Python + OpenCV 的本地批处理小工具，用于自动识别实验照片中的深灰色样品板，并批量输出裁剪结果。
 
+当前项目提供两种使用方式：
 - 命令行批处理
-- 桌面应用 GUI 批处理
+- 桌面应用 GUI
 
-它用于自动识别实验照片中的深灰色近矩形样品板，并输出裁剪后的单样品图片。
+V2 版本新增了“精细抠边输出”能力，用来解决“继续缩裁剪框会吃边，不缩又会留白”的问题。
 
-## 1. 环境依赖安装方法
+## 1. 环境依赖安装
 
 建议使用 Python 3.10 到 3.13。
 
@@ -17,7 +18,33 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+如果你的系统默认 `python` 版本不兼容，也可以直接使用虚拟环境里的解释器：
+
+```bash
+.venv\Scripts\python.exe crop.py
+.venv\Scripts\python.exe app.py
+```
+
 ## 2. 如何运行
+
+### 命令行方式
+
+默认读取 `config.json`：
+
+```bash
+python crop.py
+```
+
+常用示例：
+
+```bash
+python crop.py --debug
+python crop.py --input input --output output
+python crop.py --margin 0.02
+python crop.py --output-mode mask_transparent
+python crop.py --output-mode mask_white
+python crop.py --output-mode crop
+```
 
 ### 桌面应用方式
 
@@ -25,72 +52,78 @@ pip install -r requirements.txt
 python app.py
 ```
 
-也可以直接双击项目根目录下的 `start_app.bat` 启动。
-如果希望无黑框启动，也可以双击 `start_app.vbs`。
+也可以直接双击：
+- `start_app.bat`
+- `start_app.vbs`
 
-打开后可以：
-
+GUI 中可以直接：
 - 选择输入文件夹
 - 选择输出文件夹
 - 调整边距比例
+- 选择输出模式
 - 选择是否输出 debug 预览图
-- 点击按钮直接批量处理
-
-当前版本不支持拖拽导入。
-
-### 命令行方式
-
-默认读取 `config.json` 中的配置：
-
-```bash
-python crop.py
-```
-
-也可以覆盖部分配置：
-
-```bash
-python crop.py --input input --output output --debug
-python crop.py --margin 0.03
-```
+- 点击“开始批量处理”
 
 ## 3. 参数说明
 
-### `config.json`
+### 基础配置
 
 - `input_dir`：输入图片目录
 - `output_dir`：输出图片目录
-- `margin_ratio`：检测框四周额外扩边比例，默认 `0.03`
-- `debug`：是否输出带检测框的预览图
-- `output_naming`：输出命名规则，默认按编号输出，例如 `crop_0001.jpg`
-- `min_area`：最小候选面积；小于等于 `1` 时按整图面积比例解释，大于 `1` 时按像素面积解释
-- `expected_aspect_ratio_range`：期望的主体高宽比范围，语义为 `height / width`
-- `center_weight`：中心位置评分权重
-- `score_weights`：候选综合评分权重
-- `min_score_for_auto`：自动检测最低得分阈值，低于该值时启用兜底中心裁剪
-- `fallback_center_crop_ratio`：兜底中心裁剪区域比例
-- `horizontal_suppression`：横向细长结构抑制参数
-- `secondary_refine`：二次精修裁剪参数
-- `dark_threshold`：固定暗色阈值，用于辅助 Otsu 阈值
+- `margin_ratio`：主检测框额外扩边比例
+- `debug`：是否输出 debug 预览图
+- `output_mode`：输出模式
+
+### 输出模式
+
+- `crop`
+  - 普通矩形裁剪
+  - 保留矩形外接框
+  - 兼容性最好
+
+- `mask_white`
+  - 精细抠边后输出白底图
+  - 比单纯裁剪更少留白
+  - 适合继续做文档或汇报图
+
+- `mask_transparent`
+  - 精细抠边后输出透明背景 PNG
+  - 最适合保留真实边缘
+  - 推荐作为 V2 默认模式
+
+### 检测参数
+
+- `min_area`：候选区域最小面积，小于等于 `1` 时按整图面积比例解释
+- `expected_aspect_ratio_range`：主体期望高宽比，语义是 `height / width`
+- `center_weight`：主体位于画面中心的评分权重
+- `score_weights`：面积、中心、长宽比、填充度的评分权重
+- `min_score_for_auto`：自动检测最低得分，低于该值时启用兜底中心裁剪
+- `fallback_center_crop_ratio`：自动检测失败时的中心固定比例裁剪
+- `horizontal_suppression`：横向支撑杆抑制参数
+- `secondary_refine`：初始矩形框的二次精修参数
+- `mask_refine`：V2 抠边输出的精细前景分割参数
+- `dark_threshold`：固定暗色阈值，作为 Otsu 的辅助分支
 
 ### 命令行参数
 
-- `--config`：指定配置文件路径
+- `--config`：指定配置文件
 - `--input`：覆盖输入目录
 - `--output`：覆盖输出目录
 - `--debug`：开启 debug 模式
 - `--margin`：覆盖 `margin_ratio`
+- `--output-mode`：覆盖输出模式，可选 `crop`、`mask_white`、`mask_transparent`
 
 命令行参数优先级高于 `config.json`。
 
 ## 4. 适用图片类型
 
-当前版本优先适配以下图片：
+当前版本优先适合以下图片：
 
-- 主体样品颜色明显深于背景
-- 主体为近似竖直放置的深灰色或黑灰色矩形板
+- 主体样品明显比背景更暗
+- 主体是近似竖直放置的深灰或黑灰矩形板
 - 主体通常位于画面中间或接近中间
 - 背景整体偏浅色
-- 图片中可能存在左右其他样品、横向支撑杆、顶部夹持痕迹
+- 画面中可能有左右其他样品、横向支撑杆、顶部夹持痕迹
 
 支持输入格式：
 
@@ -98,57 +131,64 @@ python crop.py --margin 0.03
 - `.jpeg`
 - `.png`
 
-## 5. 输出结果与 debug 说明
+## 5. 输出说明
 
-- 输出文件保存到 `output/`
-- 默认输出文件按编号命名，例如 `crop_0001.jpg`、`crop_0002.jpg`
-- 如果把 `output_naming.mode` 改成 `original`，则恢复为原文件名追加 `_crop`
-- 开启 debug 后，会在 `output/debug/` 中生成对应的 `_debug` 预览图
-- debug 图会标出最终裁剪框，并显示使用的是 `auto` 还是 `fallback_center_crop`
+- 输出目录默认是 `output/`
+- 默认文件名按编号输出，例如：
+  - `crop_0001.png`
+  - `crop_0002.png`
+- 当 `output_mode=mask_transparent` 时，输出格式会自动使用 `.png`
+- 开启 `debug` 后，会额外生成 `output/debug/` 下的预览图
+- debug 图中：
+  - 绿色框是最终外层裁剪区域
+  - 紫色框是 V2 抠边后的紧框区域
 
-程序在批处理结束后会输出：
+程序批处理结束后会输出：
 
 - 总图片数
 - 成功数量
 - 自动检测数量
 - 兜底中心裁剪数量
 - 失败数量
-- 失败文件名与原因
+- 失败文件名和原因
 
 ## 6. 已知局限
 
-- V1 假设主体整体比背景更暗，如果背景也有大面积深色区域，误检概率会升高
-- 当前不做自动旋转矫正，若样品明显倾斜，检测效果可能下降
-- 当前不做透视校正，主要基于外接矩形直接裁剪
-- 当主体严重偏离画面中心时，中心加权策略可能导致误判
-- 当多个暗色矩形大小接近且都接近中心时，仍可能选错主体
+- V2 的精细抠边仍然基于传统视觉方法，不是深度学习分割模型
+- 如果背景中也存在大面积深色区域，仍然可能干扰主体识别
+- 当前不做自动旋转矫正
+- 当前不做透视校正
+- 如果样品和背景灰度非常接近，抠边质量会下降
+- 透明背景输出虽然更贴边，但边缘仍可能保留少量自然阴影
 
 ## 7. 后续可升级方向
 
-- 增加图片结果预览与人工确认
-- 增加失败图片人工复核模式
-- 增加自动旋转与倾斜矫正
-- 增加统一输出尺寸与版式
-- 增加基于模板或学习型方法的更强检测器
+- 加入自动旋转和倾斜矫正
+- 加入统一尺寸画布输出
+- 加入失败样本人工复核模式
+- 加入批处理结果预览
+- 加入模板化参数方案
+- 后续可升级为更强的前景分割模型
 
 ## 8. 项目结构
 
 ```text
 sample-auto-crop/
-├─ app.py
-├─ crop.py
-├─ config.json
-├─ requirements.txt
-├─ README.md
-├─ input/
-├─ output/
-└─ examples/
+├── app.py
+├── crop.py
+├── config.json
+├── requirements.txt
+├── README.md
+├── input/
+├── output/
+└── examples/
 ```
 
 ## 9. 使用建议
 
-- 先放 5 到 20 张代表性图片到 `input/` 做一轮测试
-- 先开启 `--debug` 检查检测框是否稳定
-- 如果裁得过紧或过松，优先调 `margin_ratio`
-- 如果常把侧边样品选进去，优先调 `center_weight`、`min_score_for_auto` 和 `expected_aspect_ratio_range`
-- 如果自动检测经常失败，可适当调低 `min_score_for_auto`，或先接受兜底中心裁剪结果
+- 如果你想最大限度避免吃边，优先用 `mask_transparent`
+- 如果你需要普通文档图片，优先用 `mask_white`
+- 如果你只是要最快速批量裁剪，使用 `crop`
+- 第一轮建议先开 `--debug` 检查检测框和抠边框是否稳定
+- 如果结果偏松或偏紧，优先调整 `margin_ratio`
+- 如果抠边太保守或太激进，再调整 `mask_refine`
