@@ -734,14 +734,15 @@ def trim_sparse_border_artifacts(
     image: np.ndarray,
     alpha: np.ndarray,
     config: Dict,
-) -> Tuple[np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int, int]]:
     cleanup_config = config.get("border_cleanup", {})
     if not cleanup_config.get("enabled", True):
-        return image, alpha
+        height, width = alpha.shape[:2]
+        return image, alpha, (0, 0, width, height)
 
     height, width = alpha.shape[:2]
     if height <= 2 or width <= 2:
-        return image, alpha
+        return image, alpha, (0, 0, width, height)
 
     alpha_binary = alpha > int(cleanup_config.get("alpha_threshold", 28))
     min_col_occupancy = float(cleanup_config.get("min_column_occupancy", 0.12))
@@ -782,9 +783,88 @@ def trim_sparse_border_artifacts(
     min_width = max(1, int(round(width * float(cleanup_config.get("min_width_ratio", 0.88)))))
     min_height = max(1, int(round(height * float(cleanup_config.get("min_height_ratio", 0.92)))))
     if right - left < min_width or bottom - top < min_height:
-        return image, alpha
+        return image, alpha, (0, 0, width, height)
 
-    return image[top:bottom, left:right], alpha[top:bottom, left:right]
+    return image[top:bottom, left:right], alpha[top:bottom, left:right], (left, top, right, bottom)
+
+
+def regularize_edge_bounds(
+    image: np.ndarray,
+    alpha: np.ndarray,
+    config: Dict,
+) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int, int]]:
+    regularize_config = config.get("edge_regularization", {})
+    if not regularize_config.get("enabled", True):
+        height, width = alpha.shape[:2]
+        return image, alpha, (0, 0, width, height)
+
+    height, width = alpha.shape[:2]
+    if height <= 2 or width <= 2:
+        return image, alpha, (0, 0, width, height)
+
+    alpha_threshold = int(regularize_config.get("alpha_threshold", 28))
+    binary = alpha > alpha_threshold
+    row_fill = binary.mean(axis=1)
+    valid_row_fill = float(regularize_config.get("min_row_fill", 0.58))
+    valid_rows = np.flatnonzero(row_fill >= valid_row_fill)
+    if valid_rows.size < max(5, int(height * 0.2)):
+        return image, alpha, (0, 0, width, height)
+
+    top_percentile = float(regularize_config.get("top_percentile", 12.0))
+    bottom_percentile = float(regularize_config.get("bottom_percentile", 88.0))
+    top = int(round(np.percentile(valid_rows, top_percentile)))
+    bottom = int(round(np.percentile(valid_rows, bottom_percentile))) + 1
+    top = max(0, min(top, height - 1))
+    bottom = max(top + 1, min(bottom, height))
+
+    working = binary[top:bottom]
+    left_edges: List[int] = []
+    right_edges: List[int] = []
+    min_inner_row_fill = float(regularize_config.get("min_inner_row_fill", 0.72))
+
+    for row in working:
+        if row.mean() < min_inner_row_fill:
+            continue
+        xs = np.flatnonzero(row)
+        if xs.size == 0:
+            continue
+        left_edges.append(int(xs[0]))
+        right_edges.append(int(xs[-1]) + 1)
+
+    if len(left_edges) < 5 or len(right_edges) < 5:
+        return image, alpha, (0, 0, width, height)
+
+    left_percentile = float(regularize_config.get("left_percentile", 72.0))
+    right_percentile = float(regularize_config.get("right_percentile", 28.0))
+    left = int(round(np.percentile(left_edges, left_percentile)))
+    right = int(round(np.percentile(right_edges, right_percentile)))
+
+    # Allow a small extra inward trim so the final border is continuous and less affected by local protrusions.
+    left_bias = int(regularize_config.get("left_bias_pixels", 0))
+    right_bias = int(regularize_config.get("right_bias_pixels", 2))
+    top_bias = int(regularize_config.get("top_bias_pixels", 0))
+    bottom_bias = int(regularize_config.get("bottom_bias_pixels", 0))
+    left += left_bias
+    right -= right_bias
+    top += top_bias
+    bottom -= bottom_bias
+
+    max_left_inset = int(round(width * float(regularize_config.get("max_left_inset_ratio", 0.05))))
+    max_right_inset = int(round(width * float(regularize_config.get("max_right_inset_ratio", 0.06))))
+    max_top_inset = int(round(height * float(regularize_config.get("max_top_inset_ratio", 0.03))))
+    max_bottom_inset = int(round(height * float(regularize_config.get("max_bottom_inset_ratio", 0.03))))
+
+    left = max(0, min(left, max_left_inset))
+    right = min(width, max(width - max_right_inset, right))
+    top = max(0, min(top, max_top_inset))
+    bottom = min(height, max(height - max_bottom_inset, bottom))
+
+    min_width = max(1, int(round(width * float(regularize_config.get("min_width_ratio", 0.82)))))
+    min_height = max(1, int(round(height * float(regularize_config.get("min_height_ratio", 0.90)))))
+    if right - left < min_width or bottom - top < min_height:
+        return image, alpha, (0, 0, width, height)
+
+    return image[top:bottom, left:right], alpha[top:bottom, left:right], (left, top, right, bottom)
 
 
 def build_mask_output(
@@ -815,10 +895,17 @@ def build_mask_output(
     tight_left, tight_top, tight_right, tight_bottom = mask_result.tight_box
     tight_mask = mask[tight_top:tight_bottom, tight_left:tight_right]
     tight_image = sub_image[tight_top:tight_bottom, tight_left:tight_right]
+    offset_left = tight_left
+    offset_top = tight_top
 
     feather_blur = int(config.get("mask_refine", {}).get("feather_blur", 3))
     alpha = feather_mask(tight_mask, feather_blur)
-    tight_image, alpha = trim_sparse_border_artifacts(tight_image, alpha, config)
+    tight_image, alpha, cleanup_box = trim_sparse_border_artifacts(tight_image, alpha, config)
+    offset_left += cleanup_box[0]
+    offset_top += cleanup_box[1]
+    tight_image, alpha, regular_box = regularize_edge_bounds(tight_image, alpha, config)
+    offset_left += regular_box[0]
+    offset_top += regular_box[1]
 
     if output_mode == "mask_transparent":
         bgra = cv2.cvtColor(tight_image, cv2.COLOR_BGR2BGRA)
@@ -834,10 +921,10 @@ def build_mask_output(
     bgra = apply_final_trim(bgra, config)
 
     absolute_mask_box = (
-        left + tight_left,
-        top + tight_top,
-        left + tight_right,
-        top + tight_bottom,
+        left + offset_left,
+        top + offset_top,
+        left + offset_left + tight_image.shape[1],
+        top + offset_top + tight_image.shape[0],
     )
     return bgra, absolute_mask_box, render_mode
 

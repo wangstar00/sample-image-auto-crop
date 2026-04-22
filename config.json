@@ -76,5 +76,25 @@
     "min_width_ratio": 0.88,
     "min_height_ratio": 0.92
   },
+  "edge_regularization": {
+    "enabled": true,
+    "alpha_threshold": 28,
+    "min_row_fill": 0.58,
+    "min_inner_row_fill": 0.72,
+    "top_percentile": 12.0,
+    "bottom_percentile": 88.0,
+    "left_percentile": 72.0,
+    "right_percentile": 28.0,
+    "left_bias_pixels": 0,
+    "right_bias_pixels": 2,
+    "top_bias_pixels": 0,
+    "bottom_bias_pixels": 0,
+    "max_left_inset_ratio": 0.05,
+    "max_right_inset_ratio": 0.06,
+    "max_top_inset_ratio": 0.03,
+    "max_bottom_inset_ratio": 0.03,
+    "min_width_ratio": 0.82,
+    "min_height_ratio": 0.90
+  },
   "dark_threshold": 115
 }
