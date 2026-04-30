@@ -9,3 +9,22 @@ output_numbered_test/
 *.pyc
 *.pyo
 *.pyd
+.env
+.env.*
+dist/
+build/
+.DS_Store
+*.log
+
+# Caches
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

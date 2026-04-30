@@ -1,12 +1,13 @@
 # 批量自动裁剪实验样品图片
 
-这是一个基于 Python + OpenCV 的本地批处理小工具，用于自动识别实验照片中的深灰色样品板，并批量输出裁剪结果。
+这是一个基于 Python + OpenCV 的本地批处理工具，用于自动识别实验照片中的深灰色样品板，并批量输出裁剪结果。
 
-当前项目提供两种使用方式：
-- 命令行批处理
-- 桌面应用 GUI
-
-V2 版本新增了“精细抠边输出”能力，用来解决“继续缩裁剪框会吃边，不缩又会留白”的问题。
+当前版本重点支持：
+- 直接紧裁剪，尽量让裁剪结果中不含白色背景
+- 输出文件与输入文件一一对应
+- 自动生成 `mapping.csv`
+- 可选按时间顺序重命名输入图片
+- 命令行和桌面 GUI 两种使用方式
 
 ## 1. 环境依赖安装
 
@@ -18,7 +19,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-如果你的系统默认 `python` 版本不兼容，也可以直接使用虚拟环境里的解释器：
+如果系统默认 `python` 版本不兼容，也可以直接使用虚拟环境解释器：
 
 ```bash
 .venv\Scripts\python.exe crop.py
@@ -27,7 +28,7 @@ pip install -r requirements.txt
 
 ## 2. 如何运行
 
-### 命令行方式
+### 命令行批处理
 
 默认读取 `config.json`：
 
@@ -40,13 +41,27 @@ python crop.py
 ```bash
 python crop.py --debug
 python crop.py --input input --output output
-python crop.py --margin 0.02
-python crop.py --output-mode mask_transparent
-python crop.py --output-mode mask_white
+python crop.py --output-mode tight_crop
 python crop.py --output-mode crop
+python crop.py --output-mode mask_white
+python crop.py --output-mode mask_transparent
 ```
 
-### 桌面应用方式
+### 只重命名输入图片
+
+按时间顺序重命名输入目录中的图片：
+
+```bash
+python crop.py --rename-input-only
+```
+
+如果希望先重命名再批处理：
+
+```bash
+python crop.py --rename-input
+```
+
+### GUI 方式
 
 ```bash
 python app.py
@@ -56,74 +71,122 @@ python app.py
 - `start_app.bat`
 - `start_app.vbs`
 
-GUI 中可以直接：
+GUI 中已经提供：
 - 选择输入文件夹
 - 选择输出文件夹
-- 调整边距比例
 - 选择输出模式
-- 选择是否输出 debug 预览图
-- 点击“开始批量处理”
+- 输出 debug 预览图
+- 按时间顺序重命名输入图片
+- 开始批量处理
 
-## 3. 参数说明
+## 3. 一一对应方案
 
-### 基础配置
+当前版本默认采用这套方案：
 
-- `input_dir`：输入图片目录
-- `output_dir`：输出图片目录
-- `margin_ratio`：主检测框额外扩边比例
-- `debug`：是否输出 debug 预览图
-- `output_mode`：输出模式
+### 输出文件名保留原文件名
 
-### 输出模式
+例如：
+
+- 原图：`77b7ce3736d18c6ebcdb76f762ebf115.jpg`
+- 输出：`77b7ce3736d18c6ebcdb76f762ebf115_crop.jpg`
+
+如果输出模式是透明背景：
+
+- 输出：`77b7ce3736d18c6ebcdb76f762ebf115_crop.png`
+
+### 自动生成 `mapping.csv`
+
+输出目录会自动生成 `mapping.csv`，记录：
+
+- 原文件名
+- 原文件路径
+- 输出文件名
+- 输出文件路径
+- 处理状态
+- 处理方式
+- 裁剪框坐标
+
+### 输入图片可选按时间顺序重命名
+
+如果需要整理输入图片顺序，可以按时间排序后重命名，默认格式：
+
+- `0001_原文件名.jpg`
+- `0002_原文件名.jpg`
+
+默认按 `修改时间` 排序，可在配置中改为 `创建时间`。
+
+## 4. 输出模式说明
+
+- `tight_crop`
+  - 默认模式
+  - 直接紧裁剪
+  - 目标是让结果中尽量不含白色背景
 
 - `crop`
   - 普通矩形裁剪
-  - 保留矩形外接框
-  - 兼容性最好
+  - 保留较完整的主体框
 
 - `mask_white`
   - 精细抠边后输出白底图
-  - 比单纯裁剪更少留白
-  - 适合继续做文档或汇报图
 
 - `mask_transparent`
   - 精细抠边后输出透明背景 PNG
-  - 最适合保留真实边缘
-  - 推荐作为 V2 默认模式
 
-### 检测参数
+如果你不需要抠图，只想得到矩形裁剪结果，优先使用 `tight_crop`。
 
-- `min_area`：候选区域最小面积，小于等于 `1` 时按整图面积比例解释
-- `expected_aspect_ratio_range`：主体期望高宽比，语义是 `height / width`
-- `center_weight`：主体位于画面中心的评分权重
-- `score_weights`：面积、中心、长宽比、填充度的评分权重
-- `min_score_for_auto`：自动检测最低得分，低于该值时启用兜底中心裁剪
-- `fallback_center_crop_ratio`：自动检测失败时的中心固定比例裁剪
-- `horizontal_suppression`：横向支撑杆抑制参数
-- `secondary_refine`：初始矩形框的二次精修参数
-- `mask_refine`：V2 抠边输出的精细前景分割参数
-- `dark_threshold`：固定暗色阈值，作为 Otsu 的辅助分支
+## 5. 主要配置项
 
-### 命令行参数
+### 基础项
 
-- `--config`：指定配置文件
-- `--input`：覆盖输入目录
-- `--output`：覆盖输出目录
-- `--debug`：开启 debug 模式
-- `--margin`：覆盖 `margin_ratio`
-- `--output-mode`：覆盖输出模式，可选 `crop`、`mask_white`、`mask_transparent`
+- `input_dir`
+- `output_dir`
+- `margin_ratio`
+- `debug`
+- `output_mode`
 
-命令行参数优先级高于 `config.json`。
+### 输出命名
 
-## 4. 适用图片类型
+- `output_naming.mode`
+  - `original`：保留原文件名并追加 `_crop`
+  - `numbered`：输出为编号文件名
 
-当前版本优先适合以下图片：
+### 映射表
 
-- 主体样品明显比背景更暗
-- 主体是近似竖直放置的深灰或黑灰矩形板
-- 主体通常位于画面中间或接近中间
-- 背景整体偏浅色
-- 画面中可能有左右其他样品、横向支撑杆、顶部夹持痕迹
+- `mapping_csv.enabled`
+- `mapping_csv.filename`
+
+### 输入重命名
+
+- `input_rename.enabled`
+- `input_rename.rename_only`
+- `input_rename.sort_key`
+  - `modified_time`
+  - `created_time`
+- `input_rename.padding`
+- `input_rename.keep_original_name`
+- `input_rename.strip_existing_sequence_prefix`
+- `input_rename.mapping_filename`
+
+### 检测与裁剪参数
+
+- `min_area`
+- `expected_aspect_ratio_range`
+- `center_weight`
+- `score_weights`
+- `min_score_for_auto`
+- `horizontal_suppression`
+- `secondary_refine`
+- `tight_crop_refine`
+
+## 6. 适用图片类型
+
+当前版本优先适合以下场景：
+
+- 主体样品明显深于背景
+- 样品板接近竖直放置
+- 主体通常位于画面中间
+- 背景整体较浅
+- 画面中可能存在横向支撑杆、旁边样品、顶部夹持痕迹
 
 支持输入格式：
 
@@ -131,46 +194,22 @@ GUI 中可以直接：
 - `.jpeg`
 - `.png`
 
-## 5. 输出说明
+## 7. 已知局限
 
-- 输出目录默认是 `output/`
-- 默认文件名按编号输出，例如：
-  - `crop_0001.png`
-  - `crop_0002.png`
-- 当 `output_mode=mask_transparent` 时，输出格式会自动使用 `.png`
-- 开启 `debug` 后，会额外生成 `output/debug/` 下的预览图
-- debug 图中：
-  - 绿色框是最终外层裁剪区域
-  - 紫色框是 V2 抠边后的紧框区域
+- 对于极端复杂背景，仍可能需要继续调参
+- 如果白色背景与样品边缘过于接近，紧裁剪仍可能保留少量边缘背景
+- 当前不做自动旋转和透视校正
+- 如果同一目录中存在大量非图片文件，这些文件只会被跳过，不参与处理
 
-程序批处理结束后会输出：
+## 8. 后续可升级方向
 
-- 总图片数
-- 成功数量
-- 自动检测数量
-- 兜底中心裁剪数量
-- 失败数量
-- 失败文件名和原因
+- 自动旋转矫正
+- 统一尺寸输出
+- 批量结果预览
+- 更强的边缘规整策略
+- 失败样本人工复核模式
 
-## 6. 已知局限
-
-- V2 的精细抠边仍然基于传统视觉方法，不是深度学习分割模型
-- 如果背景中也存在大面积深色区域，仍然可能干扰主体识别
-- 当前不做自动旋转矫正
-- 当前不做透视校正
-- 如果样品和背景灰度非常接近，抠边质量会下降
-- 透明背景输出虽然更贴边，但边缘仍可能保留少量自然阴影
-
-## 7. 后续可升级方向
-
-- 加入自动旋转和倾斜矫正
-- 加入统一尺寸画布输出
-- 加入失败样本人工复核模式
-- 加入批处理结果预览
-- 加入模板化参数方案
-- 后续可升级为更强的前景分割模型
-
-## 8. 项目结构
+## 9. 项目结构
 
 ```text
 sample-auto-crop/
@@ -183,12 +222,3 @@ sample-auto-crop/
 ├── output/
 └── examples/
 ```
-
-## 9. 使用建议
-
-- 如果你想最大限度避免吃边，优先用 `mask_transparent`
-- 如果你需要普通文档图片，优先用 `mask_white`
-- 如果你只是要最快速批量裁剪，使用 `crop`
-- 第一轮建议先开 `--debug` 检查检测框和抠边框是否稳定
-- 如果结果偏松或偏紧，优先调整 `margin_ratio`
-- 如果抠边太保守或太激进，再调整 `mask_refine`

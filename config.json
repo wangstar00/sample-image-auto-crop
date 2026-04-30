@@ -3,12 +3,25 @@
   "output_dir": "output",
   "margin_ratio": 0.02,
   "debug": false,
-  "output_mode": "mask_transparent",
+  "output_mode": "crop",
   "output_naming": {
-    "mode": "numbered",
+    "mode": "original",
     "prefix": "crop_",
     "start_index": 1,
     "padding": 4
+  },
+  "mapping_csv": {
+    "enabled": true,
+    "filename": "mapping.csv"
+  },
+  "input_rename": {
+    "enabled": false,
+    "rename_only": false,
+    "sort_key": "modified_time",
+    "padding": 4,
+    "keep_original_name": true,
+    "strip_existing_sequence_prefix": true,
+    "mapping_filename": "rename_mapping.csv"
   },
   "min_area": 0.03,
   "expected_aspect_ratio_range": [
@@ -57,12 +70,30 @@
   },
   "final_trim": {
     "enabled": true,
-    "left_ratio": 0.018,
-    "right_ratio": 0.035,
-    "top_ratio": 0.012,
-    "bottom_ratio": 0.004,
+    "left_ratio": 0.010,
+    "right_ratio": 0.045,
+    "top_ratio": 0.006,
+    "bottom_ratio": 0.002,
     "min_width_ratio": 0.84,
     "min_height_ratio": 0.90
+  },
+  "crop_plus_trim": {
+    "enabled": true,
+    "left_ratio": 0.004,
+    "right_ratio": 0.010,
+    "top_ratio": 0.003,
+    "bottom_ratio": 0.002,
+    "min_width_ratio": 0.96,
+    "min_height_ratio": 0.96
+  },
+  "crop_deep_trim": {
+    "enabled": true,
+    "left_ratio": 0.014,
+    "right_ratio": 0.060,
+    "top_ratio": 0.008,
+    "bottom_ratio": 0.004,
+    "min_width_ratio": 0.82,
+    "min_height_ratio": 0.88
   },
   "border_cleanup": {
     "enabled": true,
@@ -83,18 +114,37 @@
     "min_inner_row_fill": 0.72,
     "top_percentile": 12.0,
     "bottom_percentile": 88.0,
-    "left_percentile": 72.0,
-    "right_percentile": 28.0,
+    "left_percentile": 60.0,
+    "right_percentile": 18.0,
     "left_bias_pixels": 0,
-    "right_bias_pixels": 2,
+    "right_bias_pixels": 4,
     "top_bias_pixels": 0,
     "bottom_bias_pixels": 0,
-    "max_left_inset_ratio": 0.05,
-    "max_right_inset_ratio": 0.06,
-    "max_top_inset_ratio": 0.03,
-    "max_bottom_inset_ratio": 0.03,
+    "max_left_inset_ratio": 0.03,
+    "max_right_inset_ratio": 0.08,
+    "max_top_inset_ratio": 0.02,
+    "max_bottom_inset_ratio": 0.02,
     "min_width_ratio": 0.82,
     "min_height_ratio": 0.90
+  },
+  "tight_crop_refine": {
+    "enabled": true,
+    "min_row_segment_width_ratio": 0.35,
+    "min_valid_row_ratio": 0.25,
+    "top_percentile": 8.0,
+    "bottom_percentile": 92.0,
+    "left_percentile": 78.0,
+    "right_percentile": 22.0,
+    "left_bias_pixels": 1,
+    "right_bias_pixels": 2,
+    "top_bias_pixels": 1,
+    "bottom_bias_pixels": 1,
+    "max_left_inset_ratio": 0.08,
+    "max_right_inset_ratio": 0.10,
+    "max_top_inset_ratio": 0.06,
+    "max_bottom_inset_ratio": 0.06,
+    "min_width_ratio": 0.70,
+    "min_height_ratio": 0.80
   },
   "dark_threshold": 115
 }
